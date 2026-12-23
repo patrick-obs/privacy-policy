@@ -1,0 +1,38 @@
+# Temporary: pictures of the two pages at four widths, for review. Removed in the next commit.
+name: Page pictures
+on:
+  push:
+    branches: ["fix/2026-12-23"]
+permissions:
+  contents: read
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir out
+          cat > shot.mjs <<'J'
+          import { spawn } from "node:child_process"; import fs from "node:fs"; import { pathToFileURL } from "node:url";
+          const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=9222", "--user-data-dir=/tmp/c", "about:blank"], { stdio: "ignore" });
+          let ws; for (let i = 0; i < 50 && !ws; i++) { await new Promise(r => setTimeout(r, 200)); try { ws = (await (await fetch("http://127.0.0.1:9222/json")).json()).find(t => t.type === "page").webSocketDebuggerUrl; } catch {} }
+          const s = new WebSocket(ws); await new Promise(r => s.onopen = r); let n = 0; const wait = new Map();
+          s.onmessage = m => { const d = JSON.parse(m.data); if (d.id) { wait.get(d.id)(d.result); wait.delete(d.id); } };
+          const call = (method, params = {}) => new Promise(r => { wait.set(++n, r); s.send(JSON.stringify({ id: n, method, params })); });
+          for (const [name, file] of [["field-docs", "index.html"], ["service-orders", "service-orders/index.html"]]) for (const width of [320, 360, 768, 1440]) {
+            await call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 700 });
+            await call("Page.navigate", { url: pathToFileURL(file).href }); await new Promise(r => setTimeout(r, 400));
+            const { result } = await call("Runtime.evaluate", { returnByValue: true, expression: `(() => { const w = document.documentElement.clientWidth; return { scroll: document.documentElement.scrollWidth, w, over: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > w + 1).length }; })()` });
+            console.log(name, width, JSON.stringify(result.value));
+            const { data } = await call("Page.captureScreenshot", { captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: width < 700 ? 1500 : 1300, scale: 1 } });
+            fs.writeFileSync(`out/${name}-${width}.png`, Buffer.from(data, "base64"));
+          }
+          chrome.kill(); process.exit(0);
+          J
+          node shot.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: out
+          retention-days: 3
